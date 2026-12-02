@@ -126,11 +126,19 @@ final class APIClient {
         guard let path, !path.isEmpty, let url = URL(string: path, relativeTo: Self.baseURL) else { return nil }
         let key = url.absoluteString as NSString
         if let cached = imageCache.object(forKey: key) { return cached }
-        guard let result = try? await session.data(from: url),
+        // Les preuves du mur sont protégées : on envoie le jeton de connexion.
+        var request = URLRequest(url: url)
+        if let token = SessionStore.shared.token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        guard let result = try? await session.data(for: request),
               (result.1 as? HTTPURLResponse)?.statusCode == 200,
               let image = UIImage(data: result.0) else { return nil }
         imageCache.setObject(image, forKey: key)
         return image
+    }
+
+    /// POST sans corps qui renvoie du JSON (ex. lancer une tomate).
+    func postEmpty<Response: Decodable>(_ path: String) async throws -> Response {
+        try decode(await send("POST", path))
     }
 
     private func decode<Response: Decodable>(_ data: Data) throws -> Response {
@@ -270,5 +278,26 @@ extension APIClient {
 
     func declineInvitation(groupID: Int64) async throws {
         try await send("POST", "/groups/\(groupID)/invitations/decline")
+    }
+
+    // Mur de la honte
+    /// Preuves de moins de 24 h de tous mes groupes.
+    func shameWall() async throws -> [ShameEntryResponse] {
+        try await get("/shame/wall")
+    }
+
+    /// Mes gages qui attendent encore une preuve photo.
+    func myPendingGages() async throws -> [ShameEntryResponse] {
+        try await get("/shame/me")
+    }
+
+    @discardableResult
+    func uploadProof(shameID: Int64, image: UIImage) async throws -> String? {
+        let response: UrlResponse = try await uploadJPEG("/shame/\(shameID)/proof", image: image)
+        return response.url
+    }
+
+    func throwTomato(at shameID: Int64) async throws -> TomatoResponse {
+        try await postEmpty("/shame/\(shameID)/tomato")
     }
 }

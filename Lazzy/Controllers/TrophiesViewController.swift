@@ -74,20 +74,34 @@ final class TrophiesViewController: UITableViewController {
 /// Profil d'un ami, chargé depuis le serveur (GET /users/{id}).
 final class FriendProfileViewController: UIViewController {
     private let user: UserSummary
+    private let canRemove: Bool
     private let stack = LazzyTheme.stack(spacing: 24)
     private let statusLabel = LazzyTheme.label("Chargement du profil…", size: 14, color: LazzyTheme.muted)
     private let avatarSlot = LazzyTheme.stack()
     private lazy var nameLabel = LazzyTheme.label(user.username, size: 28, weight: .bold)
 
-    init(user: UserSummary) { self.user = user; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError("Utiliser init(user:)") }
+    /// `canRemove` : affiche « Retirer de mes amis » (depuis la liste d'amis, pas depuis un classement).
+    init(user: UserSummary, canRemove: Bool = true) {
+        self.user = user
+        self.canRemove = canRemove
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("Utiliser init(user:canRemove:)") }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setToolbarHidden(true, animated: animated)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Profil"
         view.backgroundColor = LazzyTheme.background
         navigationItem.backButtonDisplayMode = .minimal
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        // Bouton « OK » seulement quand le profil est ouvert seul ; depuis un classement, on a le bouton retour.
+        if navigationController?.viewControllers.first === self {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        }
         avatarSlot.alignment = .center
         avatarSlot.addArrangedSubview(LazzyTheme.avatar(user.username, size: 86))
         nameLabel.textAlignment = .center
@@ -156,7 +170,7 @@ final class FriendProfileViewController: UIViewController {
             self?.confirmRemoval()
         }
         remove.configuration?.baseForegroundColor = LazzyTheme.orange
-        stack.addArrangedSubview(remove)
+        if canRemove { stack.addArrangedSubview(remove) }
     }
 
     private func confirmRemoval() {

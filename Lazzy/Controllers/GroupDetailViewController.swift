@@ -14,6 +14,8 @@ final class RankingViewController: UITableViewController {
     private var detail: GroupDetail?
     private var myID: Int64?
     private var photo: UIImage?
+    /// Photos de profil des membres, déjà découpées en rond, par identifiant.
+    private var avatars: [Int64: UIImage] = [:]
     private var isAdmin: Bool { detail?.adminId != nil && detail?.adminId == myID }
     private var rows: [LeaderboardRow] {
         (detail?.leaderboard ?? []).sorted {
@@ -76,6 +78,7 @@ final class RankingViewController: UITableViewController {
                 tableView.reloadData()
                 photo = await APIClient.shared.image(at: loadedGroup.photoUrl)
                 if photo != nil { updateHeader() }
+                await loadAvatars()
             } catch APIError.server(let status, _) where status == 403 || status == 404 {
                 // On a quitté le groupe, on en a été retiré, ou il a été supprimé.
                 showAlert("Groupe indisponible", "Tu ne fais plus partie de ce groupe.") { [weak self] in
@@ -84,6 +87,29 @@ final class RankingViewController: UITableViewController {
             } catch {
                 showAlert("Classement indisponible", error.localizedDescription)
             }
+        }
+    }
+
+    private func loadAvatars() async {
+        var changed = false
+        for row in rows where avatars[row.user.id] == nil {
+            if let image = await APIClient.shared.image(at: row.user.avatarUrl) {
+                avatars[row.user.id] = Self.roundThumbnail(image)
+                changed = true
+            }
+        }
+        if changed { tableView.reloadData() }
+    }
+
+    /// Vignette ronde de 80 px, recadrée au centre, pour la liste du classement.
+    private static func roundThumbnail(_ image: UIImage, side: CGFloat = 80) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        let scale = max(side / image.size.width, side / image.size.height)
+        let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let origin = CGPoint(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).addClip()
+            image.draw(in: CGRect(origin: origin, size: drawn))
         }
     }
 
@@ -131,11 +157,15 @@ final class RankingViewController: UITableViewController {
         let reached = member.goalReached ?? (steps >= detail.dailyGoal)
         var content = cell.defaultContentConfiguration()
         content.text = "\(indexPath.row + 1).  \(member.user.username)\(isMe ? " (toi)" : "")\(member.isAdmin == true ? " · admin" : "")"
-        content.secondaryText = "\(steps.stepsText) / \(detail.dailyGoal.stepsText) pas"
-        content.image = UIImage(systemName: reached ? "checkmark.seal.fill" : "figure.walk")
-        content.imageProperties.tintColor = reached ? LazzyTheme.green : LazzyTheme.muted
+        content.secondaryText = "\(steps.stepsText) / \(detail.dailyGoal.stepsText) pas" + (reached ? " · objectif atteint ✓" : "")
+        content.secondaryTextProperties.color = reached ? LazzyTheme.green : .secondaryLabel
+        // Photo de profil du membre (ou silhouette s'il n'en a pas).
+        content.image = avatars[member.user.id] ?? UIImage(systemName: "person.crop.circle.fill")
+        content.imageProperties.tintColor = LazzyTheme.muted
+        content.imageProperties.maximumSize = CGSize(width: 40, height: 40)
+        content.imageProperties.reservedLayoutSize = CGSize(width: 40, height: 40)
         cell.contentConfiguration = content
-        cell.selectionStyle = .none
+        cell.selectionStyle = .default
         // Seul l'admin peut retirer un membre (et pas lui-même).
         if isAdmin && !isMe {
             let remove = UIButton(type: .system)
@@ -149,6 +179,13 @@ final class RankingViewController: UITableViewController {
             cell.accessoryView = nil
         }
         return cell
+    }
+
+    /// Toucher un membre ouvre son profil (photo, bio, trophées).
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let user = rows[indexPath.row].user
+        navigationController?.pushViewController(FriendProfileViewController(user: user, canRemove: false), animated: true)
     }
 
     private func confirmRemoval(_ user: UserSummary) {

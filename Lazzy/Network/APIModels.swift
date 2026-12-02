@@ -142,6 +142,44 @@ struct InvitationResponse: Decodable {
     let admin: UserSummary?
 }
 
+// MARK: Mur de la honte
+
+struct ShameEntryResponse: Decodable {
+    let id: Int64
+    let groupId: Int64
+    let groupName: String?
+    let day: String
+    let user: UserSummary
+    let steps: Int?
+    let goal: Int?
+    let gage: String?
+    let proofUrl: String?
+    let tomatoes: Int64?
+    let iThrew: Bool?
+    let proofUploadedAt: String?
+
+    /// Date d'envoi de la preuve (la photo disparaît 24 h après).
+    var proofDate: Date? {
+        guard let proofUploadedAt else { return nil }
+        // Le serveur peut envoyer jusqu'à 9 décimales de secondes : on les retire avant d'analyser la date.
+        let text = proofUploadedAt.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        return ISO8601DateFormatter().date(from: text)
+    }
+
+    /// « 1 déc. » à partir de "2026-12-01".
+    var dayText: String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: day) else { return day }
+        return date.formatted(.dateTime.day().month(.abbreviated).locale(Locale(identifier: "fr_FR")))
+    }
+}
+
+struct TomatoResponse: Decodable {
+    let tomatoes: Int64?
+}
+
 // MARK: Erreurs
 
 /// Corps d'erreur renvoyé par Spring Boot (message et erreurs de validation).
