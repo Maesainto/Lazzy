@@ -157,13 +157,17 @@ struct ShameEntryResponse: Decodable {
     let tomatoes: Int64?
     let iThrew: Bool?
     let proofUploadedAt: String?
+    /// Date à laquelle la preuve disparaîtra du mur ; absente quand le serveur n'impose pas de limite.
+    let proofExpiresAt: String?
 
-    /// Date d'envoi de la preuve (la photo disparaît 24 h après).
-    var proofDate: Date? {
-        guard let proofUploadedAt else { return nil }
+    var proofDate: Date? { Self.date(from: proofUploadedAt) }
+    var expiryDate: Date? { Self.date(from: proofExpiresAt) }
+
+    private static func date(from text: String?) -> Date? {
+        guard let text else { return nil }
         // Le serveur peut envoyer jusqu'à 9 décimales de secondes : on les retire avant d'analyser la date.
-        let text = proofUploadedAt.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
-        return ISO8601DateFormatter().date(from: text)
+        let simple = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        return ISO8601DateFormatter().date(from: simple)
     }
 
     /// « 1 déc. » à partir de "2026-12-01".

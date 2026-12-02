@@ -1,7 +1,7 @@
 import UIKit
 
 /// Le mur de la honte, partagé en direct entre les membres de mes groupes.
-/// Le serveur ne renvoie que les preuves envoyées il y a moins de 24 h.
+/// Le serveur ne renvoie que les preuves encore visibles (durée réglée côté serveur, sans limite pour l'instant).
 /// L'écran se met à jour toutes les 10 secondes tant qu'il est affiché.
 final class WallViewController: LazzyScreenController {
     private static let refreshInterval: TimeInterval = 10
@@ -141,7 +141,7 @@ final class WallViewController: LazzyScreenController {
         tomatoButtons = [:]
         contentStack.addArrangedSubview(statusCard)
         guard !entries.isEmpty else {
-            let empty = LazzyTheme.label("Le mur est vide… pour l’instant.\nQuand quelqu’un rate son objectif, la preuve de son gage s’affiche ici pendant 24 h.",
+            let empty = LazzyTheme.label("Le mur est vide… pour l’instant.\nQuand quelqu’un rate son objectif, la preuve de son gage s’affiche ici.",
                                          size: 15, weight: .semibold, color: .white)
             empty.textAlignment = .center
             contentStack.addArrangedSubview(LazzyTheme.padded(empty, background: UIColor.black.withAlphaComponent(0.45), radius: 20))
@@ -370,7 +370,7 @@ final class WallViewController: LazzyScreenController {
     }
 
     private func confirmProof(for entry: ShameEntryResponse) {
-        let detail = "« \(entry.gage ?? "Ton gage") »\n\nObjectif manqué le \(entry.dayText) dans « \(entry.groupName ?? "ton groupe") » : \((entry.steps ?? 0).stepsText) / \((entry.goal ?? 0).stepsText) pas.\n\nTa photo sera visible pendant 24 h par les membres du groupe."
+        let detail = "« \(entry.gage ?? "Ton gage") »\n\nObjectif manqué le \(entry.dayText) dans « \(entry.groupName ?? "ton groupe") » : \((entry.steps ?? 0).stepsText) / \((entry.goal ?? 0).stepsText) pas.\n\nTa photo sera visible par les membres du groupe."
         let alert = UIAlertController(title: "Ton gage, ta preuve", message: detail, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
         alert.addAction(UIAlertAction(title: "Choisir la photo", style: .default) { [weak self] _ in
@@ -418,9 +418,11 @@ final class ProofDetailViewController: UIViewController {
         let caption = LazzyTheme.label(entry.gage ?? "Gage", size: 22, weight: .bold)
         caption.textAlignment = .center
         var details = "Objectif manqué le \(entry.dayText) dans « \(entry.groupName ?? "le groupe") » : \((entry.steps ?? 0).stepsText) / \((entry.goal ?? 0).stepsText) pas · 🍅 \(entry.tomatoes ?? 0)"
-        if let sent = entry.proofDate {
-            let hoursLeft = max(0, Int(ceil((sent.addingTimeInterval(24 * 3600).timeIntervalSinceNow) / 3600)))
+        if let expiry = entry.expiryDate {
+            let hoursLeft = max(0, Int(ceil(expiry.timeIntervalSinceNow / 3600)))
             details += "\nVisible encore \(hoursLeft) h"
+        } else if let sent = entry.proofDate {
+            details += "\nEnvoyée le " + sent.formatted(.dateTime.day().month().hour().minute().locale(Locale(identifier: "fr_FR")))
         }
         let note = LazzyTheme.label(details, size: 13, color: LazzyTheme.muted)
         note.textAlignment = .center
