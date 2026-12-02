@@ -13,7 +13,19 @@
                     <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
                         <rect key="frame" x="0.0" y="0.0" width="375" height="667"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
-                        <color key="backgroundColor" xcode11CocoaTouchSystemColor="systemBackgroundColor" cocoaTouchSystemColor="whiteColor"/>
+                        <subviews>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFill" image="LaunchArtwork" translatesAutoresizingMaskIntoConstraints="NO" id="Laz-zy-art">
+                                <rect key="frame" x="0.0" y="0.0" width="375" height="667"/>
+                            </imageView>
+                        </subviews>
+                        <color key="backgroundColor" red="0.2352941176" green="0.7960784314" blue="0.8431372549" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="Laz-zy-art" firstAttribute="top" secondItem="Ze5-6b-2t3" secondAttribute="top" id="Laz-zy-top"/>
+                            <constraint firstItem="Laz-zy-art" firstAttribute="bottom" secondItem="Ze5-6b-2t3" secondAttribute="bottom" id="Laz-zy-bot"/>
+                            <constraint firstItem="Laz-zy-art" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="Laz-zy-mid"/>
+                            <constraint firstItem="Laz-zy-art" firstAttribute="width" secondItem="Ze5-6b-2t3" secondAttribute="width" priority="999" id="Laz-zy-fit"/>
+                            <constraint firstItem="Laz-zy-art" firstAttribute="width" relation="lessThanOrEqual" secondItem="Ze5-6b-2t3" secondAttribute="height" multiplier="3:4" id="Laz-zy-max"/>
+                        </constraints>
                         <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
                     </view>
                 </viewController>
@@ -22,4 +34,7 @@
             <point key="canvasLocation" x="53" y="375"/>
         </scene>
     </scenes>
+    <resources>
+        <image name="LaunchArtwork" width="852" height="1846"/>
+    </resources>
 </document>
