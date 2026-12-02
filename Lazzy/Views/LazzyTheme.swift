@@ -126,6 +126,12 @@ class LazzyScreenController: UIViewController {
         scrollView.keyboardDismissMode = .interactive
         scrollView.alwaysBounceVertical = true
         contentStack.spacing = 24
+        // Largeur du contenu : toute la largeur moins 2 × 24 pt de marge (560 pt au maximum, voir storyboard).
+        // La contrainte du storyboard a la priorité 750, la même que certains contenus :
+        // Auto Layout pouvait alors écraser la colonne. On la renforce ici à 999.
+        let fullWidth = contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -48)
+        fullWidth.priority = UILayoutPriority(999)
+        fullWidth.isActive = true
     }
     func heading(_ eyebrow: String, title: String, subtitle: String) {
         let stack = LazzyTheme.stack([

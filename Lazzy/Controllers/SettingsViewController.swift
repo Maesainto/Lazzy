@@ -62,6 +62,11 @@ final class SettingsViewController: LazzyScreenController, UITextFieldDelegate {
             health,
             LazzyTheme.label("Les informations de ton profil sont enregistrées sur cet iPhone.", size: 12, color: LazzyTheme.muted)
         ], spacing: 6)))
+        let logOut = LazzyTheme.button("Se déconnecter", symbol: "rectangle.portrait.and.arrow.right", filled: false) { [weak self] in
+            self?.confirmLogOut()
+        }
+        logOut.accessibilityIdentifier = "profile.logout"
+        contentStack.addArrangedSubview(logOut)
         contentStack.addArrangedSubview(LazzyTheme.stack([
             LazzyTheme.label("LAZZY · MARCHE OU HONTE", size: 11, weight: .heavy),
             LazzyTheme.label("Projet SAÉ · ISA NUM\nODD 3 — Bonne santé et bien-être", size: 12, color: LazzyTheme.muted)
@@ -111,6 +116,17 @@ final class SettingsViewController: LazzyScreenController, UITextFieldDelegate {
             self?.pendingAvatar = image; self?.updateAvatar(image); self?.fieldChanged()
         }
         photoPicker?.present()
+    }
+    private func confirmLogOut() {
+        let alert = UIAlertController(title: "Se déconnecter ?",
+                                      message: "Tu devras te reconnecter avec ton pseudo et ton mot de passe.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Se déconnecter", style: .destructive) { [weak self] _ in
+            // On ferme d'abord les paramètres, puis SceneDelegate affiche l'écran de bienvenue.
+            self?.dismiss(animated: true) { SessionStore.shared.logOut() }
+        })
+        present(alert, animated: true)
     }
     private func saveProfile() {
         view.endEditing(true)

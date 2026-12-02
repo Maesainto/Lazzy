@@ -10,28 +10,29 @@ import UIKit
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     var window: UIWindow?
-    private let welcomeCompletedKey = "lazzy.welcomeCompleted"
 
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
         self.window = window
-
-        if ProfileStore.shared.hasSavedProfile && UserDefaults.standard.bool(forKey: welcomeCompletedKey) {
-            showHome()
-        } else {
-            window.rootViewController = WelcomeViewController { [weak self] in
-                guard let self else { return }
-                UserDefaults.standard.set(true, forKey: welcomeCompletedKey)
-                showHome()
-            }
-        }
+        // Le compte en ligne est obligatoire : sans jeton, on reste sur l'écran de bienvenue.
+        if SessionStore.shared.isLoggedIn { showHome() } else { showWelcome() }
         window.makeKeyAndVisible()
+        // Déconnexion ou jeton expiré (réponse 401) : retour à l'écran de bienvenue.
+        NotificationCenter.default.addObserver(self, selector: #selector(sessionChanged), name: .lazzySessionChanged, object: nil)
     }
 
     private func showHome() {
         window?.rootViewController = UIStoryboard(name: "Main", bundle: nil).instantiateInitialViewController()
+    }
+
+    private func showWelcome() {
+        window?.rootViewController = WelcomeViewController { [weak self] in self?.showHome() }
+    }
+
+    @objc private func sessionChanged() {
+        if !SessionStore.shared.isLoggedIn, !(window?.rootViewController is WelcomeViewController) { showWelcome() }
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
