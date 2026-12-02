@@ -1,24 +1,5 @@
 import UIKit
 
-/// Photo d'un groupe : le serveur ne gère pas encore les photos de groupe,
-/// elle reste donc enregistrée sur cet iPhone, rattachée à l'identifiant du groupe sur le serveur.
-enum GroupPhotoStore {
-    private static func fileName(for groupID: Int64) -> String { "group-server-\(groupID).jpg" }
-
-    static func photo(for groupID: Int64) -> UIImage? {
-        UIImage(contentsOfFile: LocalStore.fileURL(fileName(for: groupID)).path)
-    }
-
-    static func save(_ image: UIImage, for groupID: Int64) throws {
-        guard let data = image.jpegData(compressionQuality: 0.8) else { throw CocoaError(.fileWriteUnknown) }
-        try data.write(to: LocalStore.fileURL(fileName(for: groupID)), options: .atomic)
-    }
-
-    static func remove(for groupID: Int64) {
-        try? FileManager.default.removeItem(at: LocalStore.fileURL(fileName(for: groupID)))
-    }
-}
-
 extension UIViewController {
     func showAlert(_ title: String, _ message: String, completion: (() -> Void)? = nil) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
@@ -32,6 +13,7 @@ final class RankingViewController: UITableViewController {
     private let groupID: Int64
     private var detail: GroupDetail?
     private var myID: Int64?
+    private var photo: UIImage?
     private var isAdmin: Bool { detail?.adminId != nil && detail?.adminId == myID }
     private var rows: [LeaderboardRow] {
         (detail?.leaderboard ?? []).sorted {
@@ -92,6 +74,8 @@ final class RankingViewController: UITableViewController {
                 myID = loadedMe.id
                 updateHeader()
                 tableView.reloadData()
+                photo = await APIClient.shared.image(at: loadedGroup.photoUrl)
+                if photo != nil { updateHeader() }
             } catch APIError.server(let status, _) where status == 403 || status == 404 {
                 // On a quitté le groupe, on en a été retiré, ou il a été supprimé.
                 showAlert("Groupe indisponible", "Tu ne fais plus partie de ce groupe.") { [weak self] in
@@ -109,7 +93,7 @@ final class RankingViewController: UITableViewController {
                      LazzyTheme.label("Minimum : \(detail.dailyGoal.stepsText) pas / jour", size: 14, color: LazzyTheme.muted)]
         if isAdmin { lines.append(LazzyTheme.label("Tu es l’admin du groupe", size: 13, weight: .medium, color: LazzyTheme.green)) }
         let labels = LazzyTheme.stack(lines, spacing: 8)
-        let row = LazzyTheme.stack([LazzyTheme.avatar(detail.name, image: GroupPhotoStore.photo(for: groupID), size: 64), labels], axis: .horizontal, spacing: 16)
+        let row = LazzyTheme.stack([LazzyTheme.avatar(detail.name, image: photo, size: 64), labels], axis: .horizontal, spacing: 16)
         row.alignment = .center
         let header = LazzyTheme.padded(row, background: .clear, radius: 0)
         header.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 120)
@@ -285,7 +269,10 @@ private final class GroupSettingsViewController: UIViewController {
         goalField.inputAccessoryView = toolbar
 
         avatarContainer.axis = .vertical; avatarContainer.alignment = .center
-        updateAvatar(GroupPhotoStore.photo(for: group.id))
+        updateAvatar(nil)
+        Task {
+            if pendingPhoto == nil, let current = await APIClient.shared.image(at: group.photoUrl) { updateAvatar(current) }
+        }
         let photo = LazzyTheme.button("Modifier la photo", symbol: "camera", filled: false) { [weak self] in
             guard let self else { return }
             self.view.endEditing(true)
@@ -294,6 +281,7 @@ private final class GroupSettingsViewController: UIViewController {
             }
             self.photoPicker?.present()
         }
+        photo.isHidden = !isAdmin
         let goalHelp = isAdmin
             ? "Entre 1 000 et 50 000 pas."
             : "Seul l’admin du groupe peut modifier le minimum."
@@ -305,7 +293,8 @@ private final class GroupSettingsViewController: UIViewController {
 
         let stack = LazzyTheme.stack([
             avatarContainer, photo,
-            LazzyTheme.label("La photo du groupe reste sur cet iPhone.", size: 12, color: LazzyTheme.muted),
+            LazzyTheme.label(isAdmin ? "La photo est visible par tous les membres." : "Seul l’admin peut changer la photo et le minimum.",
+                             size: 12, color: LazzyTheme.muted),
             LazzyTheme.stack([LazzyTheme.label("Nom du groupe", size: 14, weight: .semibold),
                               LazzyTheme.label(group.name, size: 17)]),
             LazzyTheme.stack([LazzyTheme.label("Minimum de pas par jour", size: 14, weight: .semibold), goalField,
@@ -346,20 +335,16 @@ private final class GroupSettingsViewController: UIViewController {
                 showAlert("Objectif invalide", "Le minimum doit être compris entre 1 000 et 50 000 pas."); return
             }
         }
-        do {
-            if let pendingPhoto { try GroupPhotoStore.save(pendingPhoto, for: group.id) }
-        } catch {
-            showAlert("Photo non enregistrée", "Vérifie l’espace disponible puis réessaie."); return
-        }
         Task {
             do {
+                if let pendingPhoto { try await APIClient.shared.uploadGroupPhoto(groupID: group.id, image: pendingPhoto) }
                 if isAdmin, let goal, goal != group.dailyGoal {
                     try await APIClient.shared.updateGoal(groupID: group.id, dailyGoal: goal)
                 }
                 NotificationCenter.default.post(name: .lazzyGroupsChanged, object: nil)
                 navigationController?.popViewController(animated: true)
             } catch {
-                showAlert("Objectif non enregistré", error.localizedDescription)
+                showAlert("Modifications non enregistrées", error.localizedDescription)
             }
         }
     }
@@ -375,7 +360,6 @@ private final class GroupSettingsViewController: UIViewController {
                 do {
                     if self.isAdmin { try await APIClient.shared.deleteGroup(self.group.id) }
                     else { try await APIClient.shared.leaveGroup(self.group.id) }
-                    GroupPhotoStore.remove(for: self.group.id)
                     self.navigationController?.dismiss(animated: true) {
                         NotificationCenter.default.post(name: .lazzyGroupsChanged, object: nil)
                     }

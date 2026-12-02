@@ -138,13 +138,26 @@ final class SettingsViewController: LazzyScreenController, UITextFieldDelegate {
         guard bio.count <= 120 else { message("Bio trop longue", "Limite ta bio à 120 caractères."); return }
         guard let goal = Int(goalField.text ?? ""), goal > 0 else { message("Objectif invalide", "Saisis un nombre entier de pas supérieur à zéro."); return }
         do {
-            if let pendingAvatar { try ProfileStore.shared.saveAvatar(pendingAvatar) }
+            let newAvatar = pendingAvatar
+            if let newAvatar { try ProfileStore.shared.saveAvatar(newAvatar) }
             ProfileStore.shared.save(name: name, bio: bio, goal: goal)
             pendingAvatar = nil
             updateAvatar(ProfileStore.shared.avatar)
             saveStatus.text = "✓ Profil enregistré sur cet iPhone."
             saveStatus.isHidden = false
             UIAccessibility.post(notification: .announcement, argument: "Profil enregistré")
+            // Bio, trophées et photo sont aussi envoyés au serveur, pour que tes amis les voient.
+            saveStatus.text = "Envoi à Lazzy…"
+            Task {
+                do {
+                    try await APIClient.shared.updateProfile(bio: bio)
+                    try await APIClient.shared.syncMyTrophies()
+                    if let newAvatar { try await APIClient.shared.uploadAvatar(newAvatar) }
+                    saveStatus.text = "✓ Profil enregistré et visible par tes amis."
+                } catch {
+                    saveStatus.text = "Profil enregistré sur cet iPhone, mais pas envoyé : \(error.localizedDescription)"
+                }
+            }
         } catch { message("Photo non enregistrée", "Impossible d’enregistrer la photo. Vérifie l’espace disponible puis réessaie.") }
     }
     @objc private func closeKeyboard() { view.endEditing(true) }

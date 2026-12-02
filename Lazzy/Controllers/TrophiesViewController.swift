@@ -64,6 +64,7 @@ final class TrophiesViewController: UITableViewController {
         let alert = UIAlertController(title: "\(trophy.badge) \(trophy.name)", message: trophy.requirement, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: isEquipped ? "Retirer le badge" : "Équiper le badge", style: .default) { _ in
             TrophyStore.shared.equip(isEquipped ? nil : trophy.id)
+            Task { try? await APIClient.shared.syncMyTrophies() }
         })
         alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
         present(alert, animated: true)
@@ -75,6 +76,8 @@ final class FriendProfileViewController: UIViewController {
     private let user: UserSummary
     private let stack = LazzyTheme.stack(spacing: 24)
     private let statusLabel = LazzyTheme.label("Chargement du profil…", size: 14, color: LazzyTheme.muted)
+    private let avatarSlot = LazzyTheme.stack()
+    private lazy var nameLabel = LazzyTheme.label(user.username, size: 28, weight: .bold)
 
     init(user: UserSummary) { self.user = user; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("Utiliser init(user:)") }
@@ -85,8 +88,10 @@ final class FriendProfileViewController: UIViewController {
         view.backgroundColor = LazzyTheme.background
         navigationItem.backButtonDisplayMode = .minimal
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
-        let header = LazzyTheme.stack([LazzyTheme.avatar(user.username, size: 86),
-            LazzyTheme.label(user.username, size: 28, weight: .bold)], spacing: 14)
+        avatarSlot.alignment = .center
+        avatarSlot.addArrangedSubview(LazzyTheme.avatar(user.username, size: 86))
+        nameLabel.textAlignment = .center
+        let header = LazzyTheme.stack([avatarSlot, nameLabel], spacing: 14)
         header.alignment = .center
         stack.addArrangedSubview(header)
         stack.addArrangedSubview(statusLabel)
@@ -108,6 +113,10 @@ final class FriendProfileViewController: UIViewController {
             do {
                 let profile = try await APIClient.shared.profile(userID: user.id)
                 show(profile)
+                if let photo = await APIClient.shared.image(at: profile.avatarUrl ?? user.avatarUrl) {
+                    avatarSlot.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                    avatarSlot.addArrangedSubview(LazzyTheme.avatar(user.username, image: photo, size: 86))
+                }
             } catch {
                 statusLabel.text = error.localizedDescription
                 statusLabel.textColor = LazzyTheme.orange
@@ -121,12 +130,28 @@ final class FriendProfileViewController: UIViewController {
             LazzyTheme.stack([LazzyTheme.label(title, size: 14, weight: .semibold, color: LazzyTheme.muted),
                               LazzyTheme.label(value, size: 22, weight: .bold)], spacing: 4)
         }
+        if let badge = Trophy.find(profile.equippedTrophy)?.badge { nameLabel.text = "\(user.username) \(badge)" }
+        let bio = (profile.bio ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        stack.addArrangedSubview(LazzyTheme.padded(LazzyTheme.stack([
+            LazzyTheme.label("Bio", size: 14, weight: .semibold, color: LazzyTheme.muted),
+            LazzyTheme.label(bio.isEmpty ? "Aucune bio" : bio, size: 16)
+        ], spacing: 6)))
         stack.addArrangedSubview(LazzyTheme.padded(LazzyTheme.stack([
             stat("Pas aujourd’hui", "\((profile.stepsToday ?? 0).stepsText) pas"),
             stat("Moyenne sur 7 jours", "\(Int(profile.average7Days ?? 0).stepsText) pas"),
             stat("Passages sur le mur de la honte", "\(profile.shameCount ?? 0)"),
             stat("Tomates reçues", "\(profile.tomatoesReceived ?? 0)")
         ], spacing: 16)))
+        let earnedIDs = Set(profile.trophies ?? [])
+        let trophies = Trophy.all.filter { earnedIDs.contains($0.id) }
+        stack.addArrangedSubview(LazzyTheme.label("Trophées obtenus · \(trophies.count) / \(Trophy.all.count)", size: 21, weight: .bold))
+        if trophies.isEmpty { stack.addArrangedSubview(LazzyTheme.label("Aucun trophée pour l’instant", color: LazzyTheme.muted)) }
+        for trophy in trophies {
+            stack.addArrangedSubview(LazzyTheme.padded(LazzyTheme.stack([
+                LazzyTheme.label("\(trophy.badge) \(trophy.name)", size: 16, weight: .semibold),
+                LazzyTheme.label(trophy.requirement, size: 13, color: LazzyTheme.muted)
+            ], spacing: 6)))
+        }
         let remove = LazzyTheme.button("Retirer de mes amis", symbol: "person.badge.minus", filled: false) { [weak self] in
             self?.confirmRemoval()
         }

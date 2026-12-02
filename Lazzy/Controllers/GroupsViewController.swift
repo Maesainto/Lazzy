@@ -23,6 +23,9 @@ final class GroupsViewController: LazzyScreenController, UITableViewDataSource, 
     private var requests: [UserSummary] = []
     private var isLoading = false
     private var loadError: String?
+    /// Photos téléchargées (avatars des amis, photos des groupes), rangées par adresse.
+    private var images: [String: UIImage] = [:]
+    private func image(_ url: String?) -> UIImage? { url.flatMap { images[$0] } }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -90,6 +93,7 @@ final class GroupsViewController: LazzyScreenController, UITableViewDataSource, 
                 updateTexts()
                 tableView.reloadData()
                 await loadFriendSteps()
+                await loadImages()
             } catch {
                 loadError = error.localizedDescription
                 updateTexts()
@@ -109,6 +113,15 @@ final class GroupsViewController: LazzyScreenController, UITableViewDataSource, 
         guard rows.map(\.user.id) == friends.map(\.user.id) else { return }
         friends = rows
         tableView.reloadData()
+    }
+
+    private func loadImages() async {
+        let urls = Set(groups.compactMap(\.photoUrl) + friends.compactMap(\.user.avatarUrl) + requests.compactMap(\.avatarUrl))
+        var changed = false
+        for url in urls where images[url] == nil {
+            if let photo = await APIClient.shared.image(at: url) { images[url] = photo; changed = true }
+        }
+        if changed { tableView.reloadData() }
     }
 
     private func updateTexts() {
@@ -143,7 +156,7 @@ final class GroupsViewController: LazzyScreenController, UITableViewDataSource, 
         switch (indexPath.section, showingFriends) {
         case (0, true):
             let user = requests[indexPath.row]
-            cell.configure(icon: LazzyTheme.avatar(user.username, color: LazzyTheme.peach),
+            cell.configure(icon: LazzyTheme.avatar(user.username, color: LazzyTheme.peach, image: image(user.avatarUrl)),
                            title: user.username, detail: "Veut devenir ton ami",
                            footer: "Touche pour répondre", compact: false)
         case (0, false):
@@ -154,14 +167,15 @@ final class GroupsViewController: LazzyScreenController, UITableViewDataSource, 
                            footer: "Touche pour répondre", compact: false)
         case (_, true):
             let friend = friends[indexPath.row]
-            cell.configure(icon: LazzyTheme.avatar(friend.user.username, color: indexPath.row.isMultiple(of: 2) ? LazzyTheme.lime : LazzyTheme.peach),
+            cell.configure(icon: LazzyTheme.avatar(friend.user.username, color: indexPath.row.isMultiple(of: 2) ? LazzyTheme.lime : LazzyTheme.peach,
+                                                   image: image(friend.user.avatarUrl)),
                            title: friend.user.username,
                            detail: friend.stepsToday.map { "\($0.stepsText) pas aujourd’hui" } ?? "Pas du jour…",
                            footer: "Voir son profil", compact: true)
         default:
             let group = groups[indexPath.row]
             let members = Int(group.membersCount ?? 0)
-            cell.configure(icon: LazzyTheme.avatar(group.name, image: GroupPhotoStore.photo(for: group.id), size: 52),
+            cell.configure(icon: LazzyTheme.avatar(group.name, image: image(group.photoUrl), size: 52),
                            title: group.name,
                            detail: "\(members) membre\(members > 1 ? "s" : "") · \(group.dailyGoal.stepsText) pas / jour",
                            footer: group.isAdmin == true ? "Tu es l’admin · Voir le classement" : "Voir le classement",

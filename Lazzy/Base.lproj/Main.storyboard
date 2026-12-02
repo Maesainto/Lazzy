@@ -156,7 +156,7 @@
                             <constraint firstItem="groups-scroll" firstAttribute="trailing" secondItem="groups-view" secondAttribute="trailing" id="groups-scroll-trailing"/>
                         </constraints>
                     </view>
-                    <tabBarItem key="tabBarItem" title="Groupes" id="groups-tab-item"/>
+                    <tabBarItem key="tabBarItem" title="Social" id="groups-tab-item"/>
                     <connections>
                         <outlet property="contentStack" destination="groups-stack" id="groups-stack-outlet"/>
                         <outlet property="scrollView" destination="groups-scroll" id="groups-scroll-outlet"/>

@@ -31,6 +31,23 @@ struct ProfileResponse: Decodable {
     let average7Days: Int64?
     let shameCount: Int64?
     let tomatoesReceived: Int64?
+    let bio: String?
+    let trophies: [String]?
+    let equippedTrophy: String?
+}
+
+struct ProfileUpdate: Encodable {
+    let bio: String?
+}
+
+struct TrophiesUpdate: Encodable {
+    let earned: [String]
+    let equipped: String?
+}
+
+/// Réponse des envois de photos : adresse de l'image sur le serveur.
+struct UrlResponse: Decodable {
+    let url: String?
 }
 
 struct UserSummary: Decodable, Hashable {
@@ -86,6 +103,7 @@ struct GroupSummary: Decodable {
     let dailyGoal: Int
     let isAdmin: Bool?
     let membersCount: Int64?
+    let photoUrl: String?
 }
 
 struct GroupCreate: Encodable {
@@ -99,6 +117,7 @@ struct GroupDetail: Decodable {
     let dailyGoal: Int
     let adminId: Int64?
     let leaderboard: [LeaderboardRow]?
+    let photoUrl: String?
 }
 
 struct LeaderboardRow: Decodable {

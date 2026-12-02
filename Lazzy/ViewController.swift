@@ -206,6 +206,8 @@ final class ViewController: LazzyScreenController {
         do {
             _ = try await APIClient.shared.syncSteps(days)
             healthLabel.text = status + " · envoyé à Lazzy"
+            // De nouveaux trophées ont pu être obtenus avec ces pas.
+            try? await APIClient.shared.syncMyTrophies()
         } catch {
             healthLabel.text = status + " · envoi au serveur impossible"
         }

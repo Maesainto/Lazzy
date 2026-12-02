@@ -165,7 +165,11 @@ final class LoginViewController: UIViewController {
                 // Le jeton est déjà enregistré : un échec ici ne doit pas bloquer l'entrée dans l'app.
                 if let me = try? await APIClient.shared.me() {
                     let profile = ProfileStore.shared
-                    profile.save(name: me.username, bio: profile.bio, goal: profile.dailyGoal)
+                    profile.save(name: me.username, bio: me.bio ?? profile.bio, goal: profile.dailyGoal)
+                    if me.avatarUrl == nil, let avatar = profile.avatar {
+                        try? await APIClient.shared.uploadAvatar(avatar)
+                    }
+                    try? await APIClient.shared.syncMyTrophies()
                 }
                 setLoading(false)
                 onSuccess()

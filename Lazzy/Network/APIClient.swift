@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 enum APIError: LocalizedError {
     case network(URLError)
@@ -60,14 +60,15 @@ final class APIClient {
 
     /// Requête brute. Renvoie le corps de la réponse (souvent vide pour 204).
     @discardableResult
-    func send(_ method: String, _ path: String, body: Data? = nil, auth: Bool = true) async throws -> Data {
+    func send(_ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json",
+              auth: Bool = true) async throws -> Data {
         guard let url = URL(string: path, relativeTo: Self.baseURL) else { throw APIError.invalidResponse }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         if auth {
             guard let token = SessionStore.shared.token else { throw APIError.notLoggedIn }
@@ -88,6 +89,48 @@ final class APIClient {
             throw APIError.server(status: http.statusCode, message: Self.message(from: data))
         }
         return data
+    }
+
+    /// Envoi d'une image JPEG en multipart/form-data, dans le champ « file » attendu par le serveur.
+    func uploadJPEG<Response: Decodable>(_ path: String, image: UIImage) async throws -> Response {
+        guard let jpeg = Self.resized(image, maxSide: 1024).jpegData(compressionQuality: 0.8) else {
+            throw APIError.invalidResponse
+        }
+        let boundary = "Lazzy-\(UUID().uuidString)"
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\n".utf8))
+        body.append(Data("Content-Type: image/jpeg\r\n\r\n".utf8))
+        body.append(jpeg)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return try decode(await send("POST", path, body: body, contentType: "multipart/form-data; boundary=\(boundary)"))
+    }
+
+    /// Réduit une photo (au plus 1024 px de côté) pour rester sous la limite de 5 Mo du serveur.
+    private static func resized(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let largest = max(image.size.width, image.size.height)
+        guard largest > maxSide else { return image }
+        let scale = maxSide / largest
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    private let imageCache = NSCache<NSString, UIImage>()
+
+    /// Télécharge une image publiée par le serveur (photo de profil, preuve…), avec un cache en mémoire.
+    func image(at path: String?) async -> UIImage? {
+        guard let path, !path.isEmpty, let url = URL(string: path, relativeTo: Self.baseURL) else { return nil }
+        let key = url.absoluteString as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        guard let result = try? await session.data(from: url),
+              (result.1 as? HTTPURLResponse)?.statusCode == 200,
+              let image = UIImage(data: result.0) else { return nil }
+        imageCache.setObject(image, forKey: key)
+        return image
     }
 
     private func decode<Response: Decodable>(_ data: Data) throws -> Response {
@@ -124,6 +167,27 @@ extension APIClient {
 
     func profile(userID: Int64) async throws -> ProfileResponse {
         try await get("/users/\(userID)")
+    }
+
+    func updateProfile(bio: String) async throws {
+        try await sendJSON("PATCH", "/users/me", ProfileUpdate(bio: bio))
+    }
+
+    func updateTrophies(earned: [String], equipped: String?) async throws {
+        try await sendJSON("PUT", "/users/me/trophies", TrophiesUpdate(earned: earned, equipped: equipped))
+    }
+
+    /// Envoie mes trophées (calculés sur l'iPhone à partir de Santé) et mon badge équipé.
+    func syncMyTrophies() async throws {
+        let store = TrophyStore.shared
+        try await updateTrophies(earned: store.earned.map(\.id), equipped: store.equipped?.id)
+    }
+
+    /// Remplace ma photo de profil sur le serveur. Renvoie son adresse.
+    @discardableResult
+    func uploadAvatar(_ image: UIImage) async throws -> String? {
+        let response: UrlResponse = try await uploadJPEG("/users/me/avatar", image: image)
+        return response.url
     }
 
     // Pas
@@ -171,6 +235,13 @@ extension APIClient {
 
     func updateGoal(groupID: Int64, dailyGoal: Int) async throws {
         try await sendJSON("PATCH", "/groups/\(groupID)", GoalUpdate(dailyGoal: dailyGoal))
+    }
+
+    /// Photo du groupe, visible par tous les membres (réservé à l'admin).
+    @discardableResult
+    func uploadGroupPhoto(groupID: Int64, image: UIImage) async throws -> String? {
+        let response: UrlResponse = try await uploadJPEG("/groups/\(groupID)/photo", image: image)
+        return response.url
     }
 
     func deleteGroup(_ groupID: Int64) async throws {
