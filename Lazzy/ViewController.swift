@@ -191,7 +191,23 @@ final class ViewController: LazzyScreenController {
                 self.steps = steps
                 TrophyStore.shared.record(steps: Int(steps), goal: ProfileStore.shared.dailyGoal, date: date, calendar: calendar)
                 updateProgress()
+                await syncSteps(today: steps, date: date, calendar: calendar)
             }
+        }
+    }
+    /// Envoie au serveur les pas d’hier (total définitif) et d’aujourd’hui, pour les classements des groupes.
+    private func syncSteps(today: Double, date: Date, calendar: Calendar) async {
+        var days = [StepDay(date: date, steps: today, calendar: calendar)]
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: date),
+           let steps = await healthManager.fetchDailyActivity(date: yesterday, calendar: calendar).steps {
+            days.insert(StepDay(date: yesterday, steps: steps, calendar: calendar), at: 0)
+        }
+        let status = healthLabel.text ?? ""
+        do {
+            _ = try await APIClient.shared.syncSteps(days)
+            healthLabel.text = status + " · envoyé à Lazzy"
+        } catch {
+            healthLabel.text = status + " · envoi au serveur impossible"
         }
     }
     private func updateActivityCard(_ activity: HealthManager.DailyActivity) {

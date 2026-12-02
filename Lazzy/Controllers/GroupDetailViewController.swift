@@ -1,14 +1,47 @@
 import UIKit
 
-final class RankingViewController: UITableViewController {
-    private let groupID: UUID
-    private let data = MockDataManager.shared
-    private var group: WalkingGroup? { data.groups.first { $0.id == groupID } }
-    private var members: [Friend] {
-        (group?.members ?? []).sorted { $0.steps == $1.steps ? $0.name < $1.name : $0.steps > $1.steps }
+/// Photo d'un groupe : le serveur ne gère pas encore les photos de groupe,
+/// elle reste donc enregistrée sur cet iPhone, rattachée à l'identifiant du groupe sur le serveur.
+enum GroupPhotoStore {
+    private static func fileName(for groupID: Int64) -> String { "group-server-\(groupID).jpg" }
+
+    static func photo(for groupID: Int64) -> UIImage? {
+        UIImage(contentsOfFile: LocalStore.fileURL(fileName(for: groupID)).path)
     }
-    init(group: WalkingGroup) { groupID = group.id; super.init(style: .insetGrouped) }
-    required init?(coder: NSCoder) { fatalError("Utiliser init(group:)") }
+
+    static func save(_ image: UIImage, for groupID: Int64) throws {
+        guard let data = image.jpegData(compressionQuality: 0.8) else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: LocalStore.fileURL(fileName(for: groupID)), options: .atomic)
+    }
+
+    static func remove(for groupID: Int64) {
+        try? FileManager.default.removeItem(at: LocalStore.fileURL(fileName(for: groupID)))
+    }
+}
+
+extension UIViewController {
+    func showAlert(_ title: String, _ message: String, completion: (() -> Void)? = nil) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completion?() })
+        present(alert, animated: true)
+    }
+}
+
+/// Classement du jour d'un groupe (GET /groups/{id}).
+final class RankingViewController: UITableViewController {
+    private let groupID: Int64
+    private var detail: GroupDetail?
+    private var myID: Int64?
+    private var isAdmin: Bool { detail?.adminId != nil && detail?.adminId == myID }
+    private var rows: [LeaderboardRow] {
+        (detail?.leaderboard ?? []).sorted {
+            let first = $0.stepsToday ?? 0, second = $1.stepsToday ?? 0
+            return first == second ? $0.user.username < $1.user.username : first > second
+        }
+    }
+
+    init(groupID: Int64) { self.groupID = groupID; super.init(style: .insetGrouped) }
+    required init?(coder: NSCoder) { fatalError("Utiliser init(groupID:)") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -20,18 +53,22 @@ final class RankingViewController: UITableViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(editGroup))
         navigationItem.rightBarButtonItem?.accessibilityLabel = "Paramètres du groupe"
         navigationItem.rightBarButtonItem?.accessibilityIdentifier = "group.settings"
-        let add = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addMember))
-        add.accessibilityLabel = "Ajouter un membre"
+        let add = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(inviteFriend))
+        add.accessibilityLabel = "Inviter un ami"
         add.accessibilityIdentifier = "group.addMember"
         toolbarItems = [UIBarButtonItem(systemItem: .flexibleSpace), add, UIBarButtonItem(systemItem: .flexibleSpace)]
-        NotificationCenter.default.addObserver(self, selector: #selector(reloadGroup), name: .lazzyGroupsChanged, object: nil)
-        reloadGroup()
+        refreshControl = UIRefreshControl()
+        refreshControl?.tintColor = LazzyTheme.green
+        refreshControl?.addTarget(self, action: #selector(load), for: .valueChanged)
+        NotificationCenter.default.addObserver(self, selector: #selector(load), name: .lazzyGroupsChanged, object: nil)
     }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setToolbarHidden(false, animated: animated)
-        reloadGroup()
+        load()
     }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard let header = tableView.tableHeaderView else { return }
@@ -42,127 +79,213 @@ final class RankingViewController: UITableViewController {
             tableView.tableHeaderView = header
         }
     }
-    @objc private func reloadGroup() {
-        guard isViewLoaded, let group else { return }
-        let labels = LazzyTheme.stack([LazzyTheme.label(group.name, size: 23, weight: .bold),
-            LazzyTheme.label("Minimum : \(group.goal.stepsText) pas / jour", size: 14, color: LazzyTheme.muted)], spacing: 8)
-        let row = LazzyTheme.stack([LazzyTheme.avatar(group.name, image: group.photo, size: 64), labels], axis: .horizontal, spacing: 16)
+
+    @objc private func load() {
+        guard isViewLoaded else { return }
+        Task {
+            defer { refreshControl?.endRefreshing() }
+            do {
+                async let group = APIClient.shared.group(groupID)
+                async let me = APIClient.shared.me()
+                let (loadedGroup, loadedMe) = try await (group, me)
+                detail = loadedGroup
+                myID = loadedMe.id
+                updateHeader()
+                tableView.reloadData()
+            } catch APIError.server(let status, _) where status == 403 || status == 404 {
+                // On a quitté le groupe, on en a été retiré, ou il a été supprimé.
+                showAlert("Groupe indisponible", "Tu ne fais plus partie de ce groupe.") { [weak self] in
+                    self?.dismiss(animated: true)
+                }
+            } catch {
+                showAlert("Classement indisponible", error.localizedDescription)
+            }
+        }
+    }
+
+    private func updateHeader() {
+        guard let detail else { return }
+        var lines = [LazzyTheme.label(detail.name, size: 23, weight: .bold),
+                     LazzyTheme.label("Minimum : \(detail.dailyGoal.stepsText) pas / jour", size: 14, color: LazzyTheme.muted)]
+        if isAdmin { lines.append(LazzyTheme.label("Tu es l’admin du groupe", size: 13, weight: .medium, color: LazzyTheme.green)) }
+        let labels = LazzyTheme.stack(lines, spacing: 8)
+        let row = LazzyTheme.stack([LazzyTheme.avatar(detail.name, image: GroupPhotoStore.photo(for: groupID), size: 64), labels], axis: .horizontal, spacing: 16)
         row.alignment = .center
         let header = LazzyTheme.padded(row, background: .clear, radius: 0)
-        header.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 110)
+        header.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 120)
         tableView.tableHeaderView = header
         let empty = LazzyTheme.label("Aucun membre", size: 16, color: LazzyTheme.muted)
         empty.textAlignment = .center
-        tableView.backgroundView = members.isEmpty ? empty : nil
-        tableView.reloadData()
+        tableView.backgroundView = rows.isEmpty ? empty : nil
     }
+
     @objc private func close() { dismiss(animated: true) }
+
     @objc private func editGroup() {
-        guard let group else { return }
-        navigationController?.pushViewController(GroupSettingsViewController(group: group), animated: true)
+        guard let detail else { return }
+        navigationController?.pushViewController(GroupSettingsViewController(group: detail, isAdmin: isAdmin), animated: true)
     }
-    @objc private func addMember() {
-        guard let group else { return }
-        let picker = GroupMemberPicker(groupID: group.id)
+
+    @objc private func inviteFriend() {
+        let memberIDs = Set(rows.map(\.user.id))
+        let picker = InviteFriendPicker(groupID: groupID, excluding: memberIDs)
         present(UINavigationController(rootViewController: picker), animated: true)
     }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { members.count }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        rows.isEmpty ? nil : "Pas du jour"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "rank", for: indexPath)
-        guard let group else { return cell }
-        let member = members[indexPath.row]
+        guard let detail else { return cell }
+        let member = rows[indexPath.row]
+        let isMe = member.user.id == myID
+        let steps = member.stepsToday ?? 0
+        let reached = member.goalReached ?? (steps >= detail.dailyGoal)
         var content = cell.defaultContentConfiguration()
-        content.text = "\(indexPath.row + 1).  \(member.displayName)"
-        content.secondaryText = "\(member.steps.stepsText) / \(group.goal.stepsText) pas"
-        content.image = UIImage(systemName: member.steps >= group.goal ? "checkmark.seal.fill" : "figure.walk")
-        content.imageProperties.tintColor = LazzyTheme.green
-        cell.contentConfiguration = content; cell.selectionStyle = .none
-        let remove = UIButton(type: .system)
-        remove.setImage(UIImage(systemName: "person.badge.minus"), for: .normal)
-        remove.tintColor = LazzyTheme.orange
-        remove.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-        remove.accessibilityLabel = "Retirer \(member.name) du groupe"
-        remove.addAction(UIAction { [weak self] _ in self?.confirmRemoval(member) }, for: .touchUpInside)
-        cell.accessoryView = remove
+        content.text = "\(indexPath.row + 1).  \(member.user.username)\(isMe ? " (toi)" : "")\(member.isAdmin == true ? " · admin" : "")"
+        content.secondaryText = "\(steps.stepsText) / \(detail.dailyGoal.stepsText) pas"
+        content.image = UIImage(systemName: reached ? "checkmark.seal.fill" : "figure.walk")
+        content.imageProperties.tintColor = reached ? LazzyTheme.green : LazzyTheme.muted
+        cell.contentConfiguration = content
+        cell.selectionStyle = .none
+        // Seul l'admin peut retirer un membre (et pas lui-même).
+        if isAdmin && !isMe {
+            let remove = UIButton(type: .system)
+            remove.setImage(UIImage(systemName: "person.badge.minus"), for: .normal)
+            remove.tintColor = LazzyTheme.orange
+            remove.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+            remove.accessibilityLabel = "Retirer \(member.user.username) du groupe"
+            remove.addAction(UIAction { [weak self] _ in self?.confirmRemoval(member.user) }, for: .touchUpInside)
+            cell.accessoryView = remove
+        } else {
+            cell.accessoryView = nil
+        }
         return cell
     }
-    private func confirmRemoval(_ member: Friend) {
-        let alert = UIAlertController(title: "Retirer \(member.name) ?", message: nil, preferredStyle: .alert)
+
+    private func confirmRemoval(_ user: UserSummary) {
+        let alert = UIAlertController(title: "Retirer \(user.username) ?", message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
         alert.addAction(UIAlertAction(title: "Retirer du groupe", style: .destructive) { [weak self] _ in
-            guard let self, var group = self.group else { return }
-            group.members.removeAll { $0.id == member.id }
-            self.data.updateGroup(group)
+            guard let self else { return }
+            Task {
+                do {
+                    try await APIClient.shared.removeMember(user.id, from: self.groupID)
+                    NotificationCenter.default.post(name: .lazzyGroupsChanged, object: nil)
+                } catch {
+                    self.showAlert("Action impossible", error.localizedDescription)
+                }
+            }
         })
         present(alert, animated: true)
     }
 }
 
-private final class GroupMemberPicker: UITableViewController {
-    private let groupID: UUID
-    private let data = MockDataManager.shared
-    private var candidates: [Friend] {
-        let memberIDs = Set(data.groups.first { $0.id == groupID }?.members.map(\.id) ?? [])
-        return data.friends.filter { !memberIDs.contains($0.id) }
+/// Liste des amis qui ne sont pas encore dans le groupe ; toucher un ami lui envoie une invitation.
+private final class InviteFriendPicker: UITableViewController {
+    private let groupID: Int64
+    private let excluding: Set<Int64>
+    private var candidates: [UserSummary] = []
+
+    init(groupID: Int64, excluding: Set<Int64>) {
+        self.groupID = groupID
+        self.excluding = excluding
+        super.init(style: .insetGrouped)
     }
-    init(groupID: UUID) { self.groupID = groupID; super.init(style: .insetGrouped) }
-    required init?(coder: NSCoder) { fatalError("Utiliser init(groupID:)") }
+    required init?(coder: NSCoder) { fatalError("Utiliser init(groupID:excluding:)") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Ajouter un membre"
+        title = "Inviter un ami"
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "friend")
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
-        if candidates.isEmpty {
-            let label = LazzyTheme.label("Aucun ami à ajouter", size: 16, color: LazzyTheme.muted)
-            label.textAlignment = .center; tableView.backgroundView = label
+        Task {
+            do {
+                candidates = try await APIClient.shared.friends().filter { !excluding.contains($0.id) }
+                setBackground(candidates.isEmpty ? "Aucun ami à inviter. Ajoute d’abord des amis dans l’onglet Amis." : nil)
+                tableView.reloadData()
+            } catch {
+                setBackground(error.localizedDescription)
+            }
         }
     }
+
+    private func setBackground(_ text: String?) {
+        guard let text else { tableView.backgroundView = nil; return }
+        let label = LazzyTheme.label(text, size: 16, color: LazzyTheme.muted)
+        label.textAlignment = .center
+        tableView.backgroundView = LazzyTheme.padded(label, background: .clear, radius: 0)
+    }
+
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { candidates.count }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "friend", for: indexPath)
         var content = cell.defaultContentConfiguration()
-        content.text = candidates[indexPath.row].name; content.image = UIImage(systemName: "person.crop.circle")
+        content.text = candidates[indexPath.row].username
+        content.image = UIImage(systemName: "person.crop.circle.badge.plus")
+        content.imageProperties.tintColor = LazzyTheme.green
         cell.contentConfiguration = content
-        cell.accessoryType = .none
         return cell
     }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
         let friend = candidates[indexPath.row]
-        guard var group = data.groups.first(where: { $0.id == groupID }), !group.members.contains(where: { $0.id == friend.id }) else { return }
-        group.members.append(friend)
-        data.updateGroup(group)
-        dismiss(animated: true)
+        Task {
+            do {
+                try await APIClient.shared.invite(friend.id, to: groupID)
+                showAlert("Invitation envoyée", "\(friend.username) la verra dans son onglet Groupes.") { [weak self] in
+                    self?.dismiss(animated: true)
+                }
+            } catch {
+                showAlert("Invitation impossible", error.localizedDescription)
+            }
+        }
     }
 }
 
+/// Paramètres du groupe : photo (sur cet iPhone), objectif (admin), quitter ou supprimer.
 private final class GroupSettingsViewController: UIViewController {
-    private let groupID: UUID
-    private let nameField = UITextField()
+    private let group: GroupDetail
+    private let isAdmin: Bool
     private let goalField = UITextField()
     private let avatarContainer = UIStackView()
     private var pendingPhoto: UIImage?
     private var photoPicker: PhotoPickerCoordinator?
-    init(group: WalkingGroup) { groupID = group.id; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError("Utiliser init(group:)") }
+
+    init(group: GroupDetail, isAdmin: Bool) {
+        self.group = group
+        self.isAdmin = isAdmin
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("Utiliser init(group:isAdmin:)") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Paramètres du groupe"
         view.backgroundColor = LazzyTheme.background
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Enregistrer", style: .prominent, target: self, action: #selector(save))
-        guard let group = MockDataManager.shared.groups.first(where: { $0.id == groupID }) else { return }
-        nameField.text = group.name; goalField.text = String(group.goal)
-        nameField.autocapitalizationType = .words
+
+        goalField.text = String(group.dailyGoal)
         goalField.keyboardType = .numberPad
-        for (field, label, identifier) in [(nameField, "Nom du groupe", "group.name"), (goalField, "Minimum de pas par jour", "group.goal")] {
-            field.borderStyle = .roundedRect; field.font = LazzyTheme.font(17)
-            field.accessibilityLabel = label; field.accessibilityIdentifier = identifier
-            field.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        }
+        goalField.borderStyle = .roundedRect
+        goalField.font = LazzyTheme.font(17)
+        goalField.accessibilityLabel = "Minimum de pas par jour"
+        goalField.accessibilityIdentifier = "group.goal"
+        goalField.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        goalField.isEnabled = isAdmin
+        goalField.textColor = isAdmin ? LazzyTheme.ink : LazzyTheme.muted
         let toolbar = UIToolbar(); toolbar.sizeToFit()
         toolbar.items = [UIBarButtonItem(systemItem: .flexibleSpace), UIBarButtonItem(title: "Terminé", style: .prominent, target: self, action: #selector(closeKeyboard))]
-        nameField.inputAccessoryView = toolbar; goalField.inputAccessoryView = toolbar
+        goalField.inputAccessoryView = toolbar
+
         avatarContainer.axis = .vertical; avatarContainer.alignment = .center
-        updateAvatar(group.photo)
+        updateAvatar(GroupPhotoStore.photo(for: group.id))
         let photo = LazzyTheme.button("Modifier la photo", symbol: "camera", filled: false) { [weak self] in
             guard let self else { return }
             self.view.endEditing(true)
@@ -171,9 +294,24 @@ private final class GroupSettingsViewController: UIViewController {
             }
             self.photoPicker?.present()
         }
-        let stack = LazzyTheme.stack([avatarContainer, photo,
-            LazzyTheme.stack([LazzyTheme.label("Nom du groupe", size: 14, weight: .semibold), nameField]),
-            LazzyTheme.stack([LazzyTheme.label("Minimum de pas par jour", size: 14, weight: .semibold), goalField])], spacing: 22)
+        let goalHelp = isAdmin
+            ? "Entre 1 000 et 50 000 pas."
+            : "Seul l’admin du groupe peut modifier le minimum."
+        let leave = LazzyTheme.button(isAdmin ? "Supprimer le groupe" : "Quitter le groupe",
+                                      symbol: isAdmin ? "trash" : "rectangle.portrait.and.arrow.right", filled: false) { [weak self] in
+            self?.confirmLeaveOrDelete()
+        }
+        leave.configuration?.baseForegroundColor = LazzyTheme.orange
+
+        let stack = LazzyTheme.stack([
+            avatarContainer, photo,
+            LazzyTheme.label("La photo du groupe reste sur cet iPhone.", size: 12, color: LazzyTheme.muted),
+            LazzyTheme.stack([LazzyTheme.label("Nom du groupe", size: 14, weight: .semibold),
+                              LazzyTheme.label(group.name, size: 17)]),
+            LazzyTheme.stack([LazzyTheme.label("Minimum de pas par jour", size: 14, weight: .semibold), goalField,
+                              LazzyTheme.label(goalHelp, size: 12, color: LazzyTheme.muted)]),
+            leave
+        ], spacing: 22)
         let scroll = UIScrollView(); scroll.keyboardDismissMode = .interactive
         scroll.translatesAutoresizingMaskIntoConstraints = false; stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll); scroll.addSubview(stack)
@@ -187,39 +325,65 @@ private final class GroupSettingsViewController: UIViewController {
             scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
     }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setToolbarHidden(true, animated: animated)
     }
+
     @objc private func closeKeyboard() { view.endEditing(true) }
+
     private func updateAvatar(_ image: UIImage?) {
         avatarContainer.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        avatarContainer.addArrangedSubview(LazzyTheme.avatar(nameField.text ?? "", image: image, size: 96))
+        avatarContainer.addArrangedSubview(LazzyTheme.avatar(group.name, image: image, size: 96))
     }
+
     @objc private func save() {
         view.endEditing(true)
-        let name = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 40, let goal = Int(goalField.text ?? ""), goal > 0 else {
-            let alert = UIAlertController(title: "Paramètres invalides", message: "Nom de 1 à 40 caractères et minimum de pas supérieur à zéro.", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default)); present(alert, animated: true); return
-        }
-        let data = MockDataManager.shared
-        guard var group = data.groups.first(where: { $0.id == groupID }) else { return }
-        let previousPhoto = group.photoFile
-        do {
-            if let pendingPhoto {
-                guard let bytes = pendingPhoto.jpegData(compressionQuality: 0.8) else { throw CocoaError(.fileWriteUnknown) }
-                let filename = "group-\(groupID)-\(UUID()).jpg"
-                try bytes.write(to: LocalStore.fileURL(filename), options: .atomic)
-                group.photoFile = filename
+        let goal = Int(goalField.text ?? "")
+        if isAdmin {
+            guard let goal, (1_000...50_000).contains(goal) else {
+                showAlert("Objectif invalide", "Le minimum doit être compris entre 1 000 et 50 000 pas."); return
             }
-            group.name = name; group.goal = goal
-            data.updateGroup(group)
-            if group.photoFile != previousPhoto, let previousPhoto { try? FileManager.default.removeItem(at: LocalStore.fileURL(previousPhoto)) }
-            navigationController?.popViewController(animated: true)
-        } catch {
-            let alert = UIAlertController(title: "Photo non enregistrée", message: "Vérifie l’espace disponible puis réessaie.", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default)); present(alert, animated: true)
         }
+        do {
+            if let pendingPhoto { try GroupPhotoStore.save(pendingPhoto, for: group.id) }
+        } catch {
+            showAlert("Photo non enregistrée", "Vérifie l’espace disponible puis réessaie."); return
+        }
+        Task {
+            do {
+                if isAdmin, let goal, goal != group.dailyGoal {
+                    try await APIClient.shared.updateGoal(groupID: group.id, dailyGoal: goal)
+                }
+                NotificationCenter.default.post(name: .lazzyGroupsChanged, object: nil)
+                navigationController?.popViewController(animated: true)
+            } catch {
+                showAlert("Objectif non enregistré", error.localizedDescription)
+            }
+        }
+    }
+
+    private func confirmLeaveOrDelete() {
+        let title = isAdmin ? "Supprimer « \(group.name) » ?" : "Quitter « \(group.name) » ?"
+        let detail = isAdmin ? "Le groupe et son classement seront supprimés pour tous les membres." : "Tu pourras le rejoindre à nouveau sur invitation."
+        let alert = UIAlertController(title: title, message: detail, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(title: isAdmin ? "Supprimer" : "Quitter", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            Task {
+                do {
+                    if self.isAdmin { try await APIClient.shared.deleteGroup(self.group.id) }
+                    else { try await APIClient.shared.leaveGroup(self.group.id) }
+                    GroupPhotoStore.remove(for: self.group.id)
+                    self.navigationController?.dismiss(animated: true) {
+                        NotificationCenter.default.post(name: .lazzyGroupsChanged, object: nil)
+                    }
+                } catch {
+                    self.showAlert("Action impossible", error.localizedDescription)
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 }
