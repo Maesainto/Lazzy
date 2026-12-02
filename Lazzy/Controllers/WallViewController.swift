@@ -19,7 +19,9 @@ final class WallViewController: LazzyScreenController {
     private var tomatoButtons: [Int64: UIButton] = [:]
     /// Nombre de tomates affiché (serveur + mes lancers pas encore confirmés).
     private var tomatoCounts: [Int64: Int64] = [:]
-    /// Tomates que je viens de lancer, en attendant la prochaine actualisation.
+    /// Mes lancers envoyés au serveur mais pas encore confirmés, par entrée.
+    private var inFlight: [Int64: Int] = [:]
+    /// Entrées sur lesquelles j'ai déjà lancé au moins une tomate.
     private var thrownLocally: Set<Int64> = []
 
     private let statusLabel = LazzyTheme.label("", size: 14, weight: .semibold, color: .white)
@@ -109,17 +111,30 @@ final class WallViewController: LazzyScreenController {
     private func apply(_ fresh: [ShameEntryResponse]) {
         let sameBoard = fresh.map(\.id) == entries.map(\.id) && fresh.map(\.proofUrl) == entries.map(\.proofUrl)
         // Tomates lancées par les autres depuis la dernière actualisation : elles volent aussi sur mon écran.
-        let hit = fresh.filter { entry in
-            guard let shown = tomatoCounts[entry.id] else { return false }
-            return (entry.tomatoes ?? 0) > shown
+        var received: [(id: Int64, count: Int64)] = []
+        for entry in fresh {
+            let server = entry.tomatoes ?? 0
+            if let shown = tomatoCounts[entry.id], server > shown, inFlight[entry.id, default: 0] == 0 {
+                received.append((entry.id, server - shown))
+            }
         }
         entries = fresh
         for entry in fresh {
-            if entry.iThrew == true { thrownLocally.remove(entry.id) }
-            tomatoCounts[entry.id] = max(entry.tomatoes ?? 0, thrownLocally.contains(entry.id) ? (tomatoCounts[entry.id] ?? 0) : 0)
+            let server = entry.tomatoes ?? 0
+            // Tant que mes lancers ne sont pas confirmés, on garde le compteur local s'il est plus haut.
+            tomatoCounts[entry.id] = inFlight[entry.id, default: 0] > 0 ? max(server, tomatoCounts[entry.id] ?? 0) : server
         }
         if sameBoard { refreshTomatoButtons() } else { rebuildBoard() }
-        for entry in hit { if let photo = photoButtons[entry.id] { throwAnimation(to: photo, from: nil) } }
+        for (id, count) in received {
+            guard let photo = photoButtons[id] else { continue }
+            // Au plus 5 tomates animées à la suite, pour ne pas inonder l'écran.
+            for index in 0..<Int(min(count, 5)) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(index) * 0.35) { [weak self, weak photo] in
+                    guard let self, let photo else { return }
+                    self.throwAnimation(to: photo, from: nil)
+                }
+            }
+        }
     }
 
     private func updateStatus(error: String?) {
@@ -209,9 +224,7 @@ final class WallViewController: LazzyScreenController {
             var out = incoming; out.font = LazzyTheme.font(13, .semibold); return out
         }
         button.configuration = config
-        button.accessibilityLabel = threw
-            ? "\(count) tomates, tu as déjà lancé la tienne"
-            : "Lancer une tomate à \(entry.user.username), \(count) tomates"
+        button.accessibilityLabel = "Lancer une tomate à \(entry.user.username), \(count) tomates"
     }
 
     private func refreshTomatoButtons() {
@@ -225,23 +238,23 @@ final class WallViewController: LazzyScreenController {
     private func throwTomato(_ id: Int64, button: UIButton, photo: UIView) {
         guard let entry = entries.first(where: { $0.id == id }) else { return }
         if entry.user.id == myID { message("Pas sur toi-même", "Tu ne peux pas te lancer une tomate 🍅"); return }
-        if entry.iThrew == true || thrownLocally.contains(id) { message("Déjà lancée", "Une seule tomate par gage !"); return }
-        // On lance tout de suite (l'animation n'attend pas le serveur), puis on confirme.
+        // Tomates illimitées : chaque toucher lance une tomate. L'animation part tout de suite,
+        // le serveur confirme ensuite et renvoie le nouveau total.
         thrownLocally.insert(id)
+        inFlight[id, default: 0] += 1
         tomatoCounts[id] = (tomatoCounts[id] ?? entry.tomatoes ?? 0) + 1
         configureTomato(button, for: entry)
         throwAnimation(to: photo, from: button)
         Task {
             do {
                 let response = try await APIClient.shared.throwTomato(at: id)
-                if let total = response.tomatoes { tomatoCounts[id] = total }
-            } catch APIError.server(409, _) {
-                // Déjà lancée depuis un autre appareil : on garde l'état « lancée ».
+                if let total = response.tomatoes { tomatoCounts[id] = max(total, tomatoCounts[id] ?? 0) }
             } catch {
-                thrownLocally.remove(id)
-                tomatoCounts[id] = entry.tomatoes ?? 0
+                tomatoCounts[id] = max(0, (tomatoCounts[id] ?? 1) - 1)
                 message("Tomate perdue", error.localizedDescription)
             }
+            inFlight[id, default: 1] -= 1
+            if inFlight[id] == 0 { inFlight[id] = nil }
             if let current = entries.first(where: { $0.id == id }), let button = tomatoButtons[id] {
                 configureTomato(button, for: current)
             }
